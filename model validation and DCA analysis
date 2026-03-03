@@ -1,0 +1,298 @@
+import psycopg2
+from sqlalchemy import create_engine
+engine = create_engine('postgresql://postgres:XXXXXXX@localhost:5433/mimiciv2.2')
+
+import pandas as pd
+import numpy as np
+import joblib
+val = pd.read_sql(
+    'SELECT * FROM mimiciv_new_2.val',
+    engine
+)
+feature_cols = [
+    'admission_age', 'genderscore', 'los_hospital', 'los_icu',
+       'heart_rate_24hfinal', 'sbp_ni_24hfinal', 'dbp_ni_24hfinal',
+       'mbp_ni_24hfinal', 'spo2_24hfinal', 'temperature_24hfinal',
+       'urineoutput_24hr', 'charlson', 'wbc', 'bicarbonate', 'calcium',
+       'chloride', 'creatinine', 'alt', 'ast', 'bilirubin_total',
+       'glucose', 'sodium', 'potassium', 'inr', 'pt', 'ptt', 'hematocrit',
+       'hemoglobin', 'albumin', 'mch', 'platelet', 'rbc', 'rdw',
+       'lactate', 'ph', 'be', 'pao2', 'paco2', 'o2_flow',
+       'mechanical_ventilation_time', 'invasive_ventilation']+ [f'pca_{i}' for i in range(1, 101)]
+X_val = val[feature_cols]
+y_val = val['positive_outcome']
+
+model = joblib.load('model_best.pkl')
+with open('threshold_best.txt', 'r') as f:
+    threshold = float(f.read())
+
+#model_1A
+p_original = model.predict_proba(X_val)[:, 1]
+y_pred_1A = (p_original >= threshold).astype(int)
+from sklearn.metrics import (
+    roc_auc_score,
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    brier_score_loss
+)
+auroc = roc_auc_score(y_val, p_original)
+accuracy = accuracy_score(y_val, y_pred_1A)
+precision = precision_score(y_val, y_pred_1A)
+recall = recall_score(y_val, y_pred_1A)
+f1 = f1_score(y_val, y_pred_1A)
+brier = brier_score_loss(y_val, p_original)
+metrics_1A = {
+    "AUROC": auroc,
+    "Accuracy": accuracy,
+    "Precision": precision,
+    "Recall": recall,
+    "F1": f1,
+    "Brier": brier
+}
+for k, v in metrics_1A.items():
+    print(f"{k}: {v:.4f}")
+
+#model_1B
+import statsmodels.api as sm
+from scipy.special import logit
+eps = 1e-6
+p_clip = np.clip(p_original, eps, 1 - eps)
+log_odds = logit(p_clip)
+X = sm.add_constant(log_odds)
+model_cal = sm.Logit(y_val, X).fit(disp=0)
+calibration_intercept = model_cal.params[0]
+calibration_slope = model_cal.params[1]
+print("Calibration intercept:", calibration_intercept)
+print("Calibration slope:", calibration_slope)
+from scipy.special import logit, expit
+eps = 1e-6
+p_clip = np.clip(p_original, eps, 1 - eps)
+log_odds = logit(p_clip)
+X_intercept = np.ones(len(y_val)) 
+model_1B = sm.Logit(y_val, X_intercept).fit(disp=0)
+alpha = model_1B.params[0]
+print("Calibration intercept (α):", alpha)
+log_odds_1B = alpha + log_odds
+p_1B = expit(log_odds_1B)
+from sklearn.metrics import roc_auc_score
+auc_1B = roc_auc_score(y_val, p_1B)
+print("AUROC (1B):", auc_1B)
+from sklearn.metrics import (
+    accuracy_score, precision_score,
+    recall_score, f1_score, brier_score_loss
+)
+y_pred_1B = (p_1B >= threshold).astype(int)
+metrics_1B = {
+    "AUROC": auc_1B,
+    "Accuracy": accuracy_score(y_val, y_pred_1B),
+    "Precision": precision_score(y_val, y_pred_1B),
+    "Recall": recall_score(y_val, y_pred_1B),
+    "F1": f1_score(y_val, y_pred_1B),
+    "Brier": brier_score_loss(y_val, p_1B)
+}
+for k, v in metrics_1B.items():
+    print(f"{k}: {v:.4f}")
+
+#model_1C
+X = sm.add_constant(log_odds)  
+model_1C = sm.Logit(y_val, X).fit(disp=0)
+alpha, beta = model_1C.params
+print("Calibration intercept (α):", alpha)
+print("Calibration slope (β):", beta)
+log_odds_1C = alpha + beta * log_odds
+p_1C = expit(log_odds_1C)
+from sklearn.metrics import roc_auc_score
+auc_1C = roc_auc_score(y_val, p_1C)
+print("AUROC (1C):", auc_1C)
+from sklearn.metrics import (
+    accuracy_score, precision_score,
+    recall_score, f1_score, brier_score_loss
+)
+y_pred_1C = (p_1C >= threshold).astype(int)
+metrics_1C = {
+    "AUROC": auc_1C,
+    "Accuracy": accuracy_score(y_val, y_pred_1C),
+    "Precision": precision_score(y_val, y_pred_1C),
+    "Recall": recall_score(y_val, y_pred_1C),
+    "F1": f1_score(y_val, y_pred_1C),
+    "Brier": brier_score_loss(y_val, p_1C)
+}
+for k, v in metrics_1C.items():
+    print(f"{k}: {v:.4f}")
+
+from sklearn.metrics import roc_curve
+import matplotlib.pyplot as plt
+fpr_1A, tpr_1A, _ = roc_curve(y_val, p_original)
+fpr_1B, tpr_1B, _ = roc_curve(y_val, p_1B)
+fpr_1C, tpr_1C, _ = roc_curve(y_val, p_1C)
+plt.figure(figsize=(6, 6))
+plt.plot(fpr_1A, tpr_1A, label='1A Original')
+plt.plot(fpr_1B, tpr_1B, label='1B Recalibrated-in-the-large')
+plt.plot(fpr_1C, tpr_1C, label='1C Logistic calibration')
+plt.plot([0, 1], [0, 1], '--', color='gray')
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curves')
+plt.legend()
+plt.grid()
+plt.show()
+
+from sklearn.calibration import calibration_curve
+
+prob_true_1A, prob_pred_1A = calibration_curve(
+    y_val, p_original, n_bins=10, strategy='quantile'
+)
+prob_true_1B, prob_pred_1B = calibration_curve(
+    y_val, p_1B, n_bins=10, strategy='quantile'
+)
+prob_true_1C, prob_pred_1C = calibration_curve(
+    y_val, p_1C, n_bins=10, strategy='quantile'
+)
+
+plt.figure(figsize=(8,6))
+plt.plot(prob_pred_1A, prob_true_1A, 'o-', label='1A Original')
+plt.plot(prob_pred_1B, prob_true_1B, 's-', label='1B Recalibration-in-the-large')
+plt.plot(prob_pred_1C, prob_true_1C, '^-', label='1C Logistic calibration')
+plt.plot([0, 1], [0, 1], '--', label='Perfect calibration')
+plt.xlim(0, 0.2)
+plt.ylim(0, 0.2)
+plt.xlabel('Predicted probability')
+plt.ylabel('Observed probability')
+plt.title('Calibration Curves')
+plt.legend()
+plt.grid()
+plt.show()
+
+#update threshold
+fpr, tpr, thresholds = roc_curve(y_val, p_1C)
+youden = tpr - fpr
+best_idx = youden.argmax()
+best_threshold_1C = thresholds[best_idx]
+
+best_threshold_1C
+
+from sklearn.metrics import (
+    accuracy_score, precision_score, recall_score, f1_score
+)
+
+y_pred_1C_new = (p_1C >= best_threshold_1C).astype(int)
+
+metrics_1C_new = {
+    "AUROC": roc_auc_score(y_val, p_1C),
+    "Accuracy": accuracy_score(y_val, y_pred_1C_new),
+    "Precision": precision_score(y_val, y_pred_1C_new),
+    "Recall": recall_score(y_val, y_pred_1C_new),
+    "F1": f1_score(y_val, y_pred_1C_new),
+    "Brier": brier_score_loss(y_val, p_1C),
+    "Threshold": best_threshold_1C
+}
+for k, v in metrics_1C_new.items():
+    print(f"{k}: {v:.4f}")
+
+#DCA
+def net_benefit(y_true, y_prob, thresholds):
+    N = len(y_true)
+    nb = []
+    for pt in thresholds:
+        y_pred = (y_prob >= pt).astype(int)
+        TP = np.sum((y_pred == 1) & (y_true == 1))
+        FP = np.sum((y_pred == 1) & (y_true == 0))
+        nb.append(TP/N - FP/N * (pt/(1-pt)))
+    return np.array(nb)
+
+thresholds = np.linspace(0.01, 0.3, 100)
+
+nb_1A = net_benefit(y_val, p_original, thresholds)
+nb_1B = net_benefit(y_val, p_1B, thresholds)
+nb_1C = net_benefit(y_val, p_1C, thresholds)
+
+event_rate = y_val.mean()
+nb_all = event_rate - (1-event_rate)*(thresholds/(1-thresholds))
+nb_none = np.zeros_like(thresholds)
+
+from mpl_toolkits.axes_grid1.inset_locator import inset_axes
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(8,6))
+
+# 主图
+ax.plot(thresholds, nb_1A, label="1A Original")
+ax.plot(thresholds, nb_1B, label="1B Recalibration-in-the-large")
+ax.plot(thresholds, nb_1C, label="1C Logistic calibration")
+ax.plot(thresholds, nb_all, '--', label="Treat all")
+ax.plot(thresholds, nb_none, '--', label="Treat none")
+
+ax.axvline(
+    best_threshold_1C,
+    color='black',
+    linestyle=':',
+    linewidth=2,
+    label=f'1C selected threshold = {best_threshold_1C:.3f}'
+)
+
+idx = np.argmin(np.abs(thresholds - best_threshold_1C))
+ax.scatter(thresholds[idx], nb_1C[idx], color='black', zorder=5)
+
+ax.set_xlabel("Threshold probability")
+ax.set_ylabel("Net benefit")
+ax.legend(loc="lower left")  
+ax.grid()
+
+#局部放大
+axins = inset_axes(
+    ax,
+    width="45%",
+    height="45%",
+    loc="upper right",
+    borderpad=1
+)
+
+axins.plot(thresholds, nb_1A)
+axins.plot(thresholds, nb_1B)
+axins.plot(thresholds, nb_1C)
+axins.axvline(best_threshold_1C, color='black', linestyle=':')
+
+# 放大范围
+axins.set_xlim(0.01, 0.15)
+axins.set_ylim(-0.005, 0.02)
+
+axins.set_xticks([0.02, 0.05, 0.10, 0.15])
+axins.set_yticks([-0.005, 0.0, 0.01, 0.02])
+
+axins.tick_params(axis='both', which='major', labelsize=8)
+
+
+for spine in axins.spines.values():
+    spine.set_edgecolor('gray')
+    spine.set_linewidth(1)
+
+axins.grid(alpha=0.4)
+
+plt.show()
+
+import pandas as pd
+def dca_metrics(thresholds, nb, nb_all, best_threshold=None):
+    metrics = {}
+    metrics['max_nb'] = nb.max()
+    metrics['threshold_at_max_nb'] = thresholds[np.argmax(nb)]
+    if best_threshold is not None:
+        idx = np.argmin(np.abs(thresholds - best_threshold))
+        metrics['nb_at_best_threshold'] = nb[idx]
+        metrics['delta_nb_vs_all'] = nb[idx] - nb_all[idx]
+    else:
+        metrics['nb_at_best_threshold'] = None
+        metrics['delta_nb_vs_all'] = None
+    metrics['mean_nb'] = nb.mean()
+    return metrics
+
+metrics_1A = dca_metrics(thresholds, nb_1A, nb_all, best_threshold_1C)
+metrics_1B = dca_metrics(thresholds, nb_1B, nb_all, best_threshold_1C)
+metrics_1C = dca_metrics(thresholds, nb_1C, nb_all, best_threshold_1C)
+
+df_metrics = pd.DataFrame([metrics_1A, metrics_1B, metrics_1C],
+                          index=['1A Original', '1B Recalibration', '1C Logistic calibration'])
+print(df_metrics)
